@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Ultimate Sniper Stickman - 50 Guns Fixed + AutoFire</title>
+<style>
+body{margin:0;overflow:hidden;background:black;font-family:Arial;}
+canvas{display:block;}
+#scoreDisplay{position:absolute;top:10px;left:10px;font-size:22px;color:white;z-index:10;}
+#levelDisplay{position:absolute;top:40px;left:10px;font-size:18px;color:yellow;z-index:10;}
+#retryBtn,#toggleTrainingBtn{position:absolute;top:10px;padding:8px 12px;font-size:16px;cursor:pointer;z-index:10;}
+#retryBtn{display:none;right:10px;}
+#toggleTrainingBtn{right:150px;}
+#trainingBox{position:absolute;top:70px;left:50%;transform:translateX(-50%);
+background:#222;color:white;padding:10px;font-size:14px;z-index:10;display:none;gap:20px;align-items:center;border-radius:5px;}
+#trainingBox label{margin-right:5px;}
+#modeSelector,#moveOption,#speedOption,#enemyCount{padding:2px 5px;font-size:14px;}
+</style>
+</head>
+<body>
+<button id="toggleTrainingBtn">Training Mode</button>
+<button id="retryBtn">Retry</button>
+<div id="trainingBox">
+<label>Gun Mode:</label>
+<select id="modeSelector"></select>
+<label>Enemies Move:</label>
+<select id="moveOption"><option value="yes">Yes</option><option value="no">No</option></select>
+<label>Speed:</label>
+<select id="speedOption"><option value="1">Slow</option><option value="2">Normal</option><option value="3">Fast</option></select>
+<label>Enemy Count:</label>
+<input type="number" id="enemyCount" value="5" min="1" max="50" style="width:50px;">
+</div>
+<div id="scoreDisplay">Score: 0</div>
+<div id="levelDisplay">Weapon Level: 1</div>
+<canvas id="gameCanvas"></canvas>
+
+<script>
+const canvas=document.getElementById("gameCanvas");
+const ctx=canvas.getContext("2d");
+const retryBtn=document.getElementById("retryBtn");
+const toggleTrainingBtn=document.getElementById("toggleTrainingBtn");
+const scoreDisplay=document.getElementById("scoreDisplay");
+const levelDisplay=document.getElementById("levelDisplay");
+const trainingBox=document.getElementById("trainingBox");
+const modeSelector=document.getElementById("modeSelector");
+const moveOption=document.getElementById("moveOption");
+const speedOption=document.getElementById("speedOption");
+const enemyCountInput=document.getElementById("enemyCount");
+
+let trainingMode=false;
+let crosshair={x:window.innerWidth/2,y:window.innerHeight/2,radius:200};
+let enemies=[],bigEnemies=[],explosions=[],particles=[],friends=[];
+let score=0,gameOver=false,mouse={x:crosshair.x,y:crosshair.y};
+let gunMode="",lastShot=0,weaponLevel=1;
+const killsForLevelUp=5;
+
+// ---- 50 Guns ----
+const guns={},gunNames=[
+"Sniper","Pistol","MachineGun","RPG","Shotgun","Laser","Plasma","Railgun","Flamethrower","Minigun",
+"DoubleBarrel","Crossbow","GrenadeLauncher","Bazooka","SMG","AK47","M4A1","Uzi","DesertEagle","Revolver",
+"LaserRifle","RailBlaster","HeavySniper","SilencedPistol","ExplosiveRifle","FireRifle","IceGun","ThunderGun","PlasmaCannon","Cannon",
+"RocketLauncher","SniperX","MachineGunX","UltraPistol","LaserSniper","FlameRifle","ShockGun","Blaster","PulseRifle","TitanGun",
+"Vulcan","OmegaRifle","NovaCannon","StormGun","DragonSniper","TigerGun","Predator","Interceptor","Hunter","Vortex"
+];
+
+// ARs that auto-fire on F
+const autoFireGuns = ["AK47","M4A1","Uzi","SMG","MachineGun","MachineGunX","TigerGun"];
+let autoFireInterval = null;
+
+gunNames.forEach(name=>{
+  const isExplosive = /(RPG|GrenadeLauncher|Bazooka|ExplosiveRifle|RocketLauncher|Cannon|NovaCannon)/i.test(name);
+  guns[name]={
+    sound:new Audio("https://freesound.org/data/previews/341/341695_3248244-lq.mp3"),
+    reload:50+Math.floor(Math.random()*300),
+    shots:isExplosive?1:1+Math.floor(Math.random()*4),
+    radius:100+Math.floor(Math.random()*150),
+    damage:isExplosive?3+Math.floor(Math.random()*5):1+Math.floor(Math.random()*3),
+    blast:isExplosive?150+Math.floor(Math.random()*200):0
+  };
+  guns[name].sound.load();
+  const option=document.createElement("option"); option.value=name; option.text=name;
+  modeSelector.appendChild(option);
+});
+
+function resizeCanvas(){canvas.width=window.innerWidth;canvas.height=window.innerHeight;}
+window.addEventListener('resize',resizeCanvas); resizeCanvas();
+canvas.addEventListener("mousemove",e=>{mouse.x=e.clientX;mouse.y=e.clientY;crosshair.x=mouse.x;crosshair.y=mouse.y;});
+
+modeSelector.addEventListener("change",()=>{gunMode=modeSelector.value;crosshair.radius=guns[gunMode].radius;});
+moveOption.addEventListener("change",updateEnemyMovement);
+speedOption.addEventListener("change",updateEnemyMovement);
+enemyCountInput.addEventListener("change",adjustEnemyCount);
+toggleTrainingBtn.addEventListener("click",()=>{trainingMode=!trainingMode;trainingBox.style.display=trainingMode?"flex":"none";initGame();});
+retryBtn.addEventListener("click",()=>{initGame();draw();});
+
+function updateEnemyMovement(){
+const move=(trainingMode && moveOption.value==="yes");
+const speed=parseInt(speedOption.value);
+enemies.forEach(e=>{e.dx=move?(Math.random()-0.5)*speed:0;e.dy=move?(Math.random()-0.5)*speed:0;});
+bigEnemies.forEach(e=>{e.dx=move?(Math.random()-0.5)*speed:0;e.dy=move?(Math.random()-0.5)*speed:0;});
+}
+
+function adjustEnemyCount(){
+const desired=parseInt(enemyCountInput.value);
+while(enemies.length>desired) enemies.pop();
+while(enemies.length<desired) spawnEnemy();
+}
+
+function spawnEnemy(){
+const x=Math.random()*(canvas.width-60)+30,y=Math.random()*(canvas.height-200)+150;
+let dx=0,dy=0;if(trainingMode && moveOption.value==="yes"){dx=(Math.random()-0.5)*parseInt(speedOption.value);dy=(Math.random()-0.5)*parseInt(speedOption.value);}
+enemies.push({x,y,width:50,height:50,health:1,dx,dy});
+}
+
+function spawnBigEnemy(){
+const x=Math.random()*(canvas.width-120)+60,y=Math.random()*(canvas.height-200)+150;
+let dx=0,dy=0;if(trainingMode && moveOption.value==="yes"){dx=(Math.random()-0.5)*parseInt(speedOption.value);dy=(Math.random()-0.5)*parseInt(speedOption.value);}
+bigEnemies.push({x,y,width:100,height:100,health:5,dx,dy});
+}
+
+function drawStickman(e,size,color){
+const cx=e.x+size/2,cy=e.y+size/2;ctx.strokeStyle=color;ctx.lineWidth=3;
+ctx.beginPath();ctx.arc(cx,e.y+size*0.2,size*0.1*weaponLevel,0,Math.PI*2);ctx.stroke();
+ctx.beginPath();ctx.moveTo(cx,e.y+size*0.3);ctx.lineTo(cx,e.y+size*0.7);ctx.stroke();
+ctx.beginPath();ctx.moveTo(cx-size*0.25,e.y+size*0.45);ctx.lineTo(cx+size*0.25,e.y+size*0.45);ctx.stroke();
+ctx.beginPath();ctx.moveTo(cx,e.y+size*0.7);ctx.lineTo(cx-size*0.25,e.y+size);ctx.moveTo(cx,e.y+size*0.7);ctx.lineTo(cx+size*0.25,e.y+size);ctx.stroke();
+}
+
+function moveEnemies(){
+enemies.forEach(e=>{e.x+=e.dx;e.y+=e.dy;if(e.x<0||e.x+e.width>canvas.width)e.dx*=-1;if(e.y<150||e.y+e.height>canvas.height)e.dy*=-1;});
+bigEnemies.forEach(e=>{e.x+=e.dx;e.y+=e.dy;if(e.x<0||e.x+e.width>canvas.width)e.dx*=-1;if(e.y<150||e.y+e.height>canvas.height)e.dy*=-1;});
+}
+
+function spawnParticles(x,y,color){
+for(let i=0;i<10;i++){particles.push({x,y,vx:(Math.random()-0.5)*5,vy:(Math.random()-0.5)*5,life:20,color});}
+}
+
+function friendShoot(){
+friends.forEach(f=>{
+enemies.forEach((e,i)=>{if(Math.abs(e.x-f.x)<200&&Math.abs(e.y-f.y)<200){e.health-=1;if(e.health<=0){spawnParticles(e.x+e.width/2,e.y+e.height/2,"green");enemies.splice(i,1);score++;scoreDisplay.innerText="Score: "+score;checkLevelUp();if(score%10===0)spawnBigEnemy();}}});
+});
+}
+
+function shoot(){
+if(!gunMode)return;
+const now=Date.now();
+const gun=guns[gunMode];
+if(now-lastShot<gun.reload)return;
+lastShot=now;
+gun.sound.currentTime=0;gun.sound.play().catch(()=>{});
+const damage=gun.damage*weaponLevel;
+
+// Prevent shooting friends
+for(const f of friends){
+if(crosshair.x>f.x && crosshair.x<f.x+f.width && crosshair.y>f.y && crosshair.y<f.y+f.height){gameOver=true;retryBtn.style.display="block";return;}
+}
+
+// Explosive guns
+if(gun.blast>100){
+explosions.push({x:crosshair.x,y:crosshair.y,radius:0,max:gun.blast});
+for(let i=enemies.length-1;i>=0;i--){
+const e=enemies[i];
+if(Math.hypot(crosshair.x-(e.x+e.width/2),crosshair.y-(e.y+e.height/2))<gun.blast){
+spawnParticles(e.x+e.width/2,e.y+e.height/2,"red");enemies.splice(i,1);score++;scoreDisplay.innerText="Score: "+score;checkLevelUp();if(score%10===0)spawnBigEnemy();
+}}}
+// Regular guns
+else{
+for(let i=enemies.length-1;i>=0;i--){
+const e=enemies[i];
+for(let s=0;s<gun.shots;s++){
+const spreadX=(Math.random()-0.5)*20;
+const spreadY=(Math.random()-0.5)*20;
+if(crosshair.x+spreadX>e.x && crosshair.x+spreadX<e.x+e.width &&
+crosshair.y+spreadY>e.y && crosshair.y+spreadY<e.y+e.height){
+spawnParticles(e.x+e.width/2,e.y+e.height/2,"red");enemies.splice(i,1);score++;scoreDisplay.innerText="Score: "+score;checkLevelUp();if(score%10===0)spawnBigEnemy();break;
+}}}
+}
+
+friendShoot();
+}
+
+function checkLevelUp(){if(score>0&&score%killsForLevelUp===0){weaponLevel++;levelDisplay.innerText="Weapon Level: "+weaponLevel;}}
+
+function initGame(){
+enemies=[];bigEnemies=[];explosions=[];particles=[];friends=[{x:100,y:150,width:30,height:30,kills:0}];
+score=0;weaponLevel=1;gameOver=false;retryBtn.style.display="none";scoreDisplay.innerText="Score: 0";levelDisplay.innerText="Weapon Level: 1";
+let count=trainingMode?parseInt(enemyCountInput.value):5;
+for(let i=0;i<count;i++) spawnEnemy();
+updateEnemyMovement();
+draw();
+}
+
+// Auto-fire F key
+document.addEventListener("keydown", e=>{
+if(e.key.toLowerCase()==="s") shoot();
+if(e.key.toLowerCase()==="f" && gunMode && autoFireGuns.includes(gunMode) && !autoFireInterval){
+    autoFireInterval = setInterval(shoot, 50);
+}
+});
+document.addEventListener("keyup", e=>{
+if(e.key.toLowerCase()==="f" && autoFireInterval){clearInterval(autoFireInterval); autoFireInterval=null;}
+});
+
+function draw(){
+if(gameOver) return;
+ctx.clearRect(0,0,canvas.width,canvas.height);
+ctx.fillStyle="black"; ctx.fillRect(0,0,canvas.width,canvas.height);
+
+// clipping for scope
+ctx.save(); ctx.beginPath(); ctx.arc(crosshair.x,crosshair.y,crosshair.radius,0,Math.PI*2); ctx.clip();
+moveEnemies();
+enemies.forEach(e=>drawStickman(e,50,"red"));
+bigEnemies.forEach(e=>drawStickman(e,100,"darkred"));
+friends.forEach(f=>{ctx.fillStyle="green";ctx.fillRect(f.x,f.y,f.width,f.height);});
+
+// explosions and particles
+explosions.forEach((exp,i)=>{exp.radius+=10;ctx.beginPath();ctx.arc(exp.x,exp.y,exp.radius,0,Math.PI*2);ctx.fillStyle=`rgba(255,165,0,${1-exp.radius/exp.max})`;ctx.fill();if(exp.radius>=exp.max) explosions.splice(i,1);});
+particles.forEach((p,i)=>{p.x+=p.vx;p.y+=p.vy;p.life--;ctx.fillStyle=p.color;ctx.fillRect(p.x,p.y,3,3);if(p.life<=0) particles.splice(i,1);});
+
+ctx.restore();
+
+// crosshair
+ctx.strokeStyle="lime"; ctx.lineWidth=2;
+ctx.beginPath();ctx.arc(crosshair.x,crosshair.y,crosshair.radius,0,Math.PI*2);ctx.stroke();
+ctx.beginPath();ctx.moveTo(crosshair.x-20,crosshair.y);ctx.lineTo(crosshair.x+20,crosshair.y);
+ctx.moveTo(crosshair.x,crosshair.y-20);ctx.lineTo(crosshair.x,crosshair.y+20);ctx.stroke();
+
+if(!gameOver) requestAnimationFrame(draw);
+else{ctx.fillStyle="white";ctx.font="50px Arial";ctx.fillText("GAME OVER",canvas.width/2-150,canvas.height/2);}
+}
+
+initGame();
+</script>
+</body>
+</html>
